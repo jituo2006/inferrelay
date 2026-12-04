@@ -63,6 +63,8 @@ flowchart LR
 
 运行 `python3 -m examples.pagination.demo --scenario strong-failure` 可查看停止路径：强模型也返回未通过检查的 `partial.patch`，最后一轮记录 `stop` 和 `strong_verification_failed`，`Run.status` 为 `failed` 且不返回补丁。此命令以退出码 1 表示任务未通过。
 
+Issue #13 的离线联调测试运行 `python3 -m unittest discover -s tests -p test_scheduler_integration.py -v`。它直接串联 `CodingTaskRouter`、`run_task` 和 `GitPatchVerifier`，用仓库补丁复跑上述成功与停止路径，并核对下一轮收到的候选和实际 `Check`。稳定轨迹分别保存在 `expected_trace.json` 和 `expected_stop_trace.json`；耗时不参与比较。
+
 运行 `python3 -m unittest discover -s tests -v` 可验证该轨迹和原型的其他行为。组员可以按表中接口替换各自的实现，再由负责人对共享样例做集成验收。
 
 Issue #3 的接口验收可以单独运行 `python3 -m unittest discover -s tests -p test_patch_verifier.py -v`。它使用仓库的部分补丁、完整补丁和测试内手写的候选，验证补丁结果、失败分类和 `Feedback` 交接。
