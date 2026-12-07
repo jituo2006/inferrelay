@@ -1,12 +1,14 @@
 import io
 import json
 import unittest
+from functools import partial
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from examples.pagination.demo import FIXTURE, load_task, verify_fixture
 from hybrid_inference.contracts import Check, Feedback, ModelError, SourceFile, Task
+from hybrid_inference.core import CodingTaskRouter, run_task
 from hybrid_inference.models import ChatCompletionsModel
 
 
@@ -244,6 +246,71 @@ class ModelAdapterIntegrationTests(unittest.TestCase):
         revision = json.loads(requests[1]["messages"][1]["content"].split("\n", 1)[1])
         self.assertEqual(revision["previous_candidate"], preset_feedback().candidate)
         self.assertEqual(revision["verification_code"], preset_feedback().check.code)
+
+    def test_scheduler_exchanges_original_patches_and_check_over_local_http(self):
+        from examples.pagination.model_adapter_demo import preset_feedback, stub_server
+
+        task = load_task()
+        partial_patch = (FIXTURE / "partial.patch").read_text(encoding="utf-8")
+        complete_patch = (FIXTURE / "complete.patch").read_text(encoding="utf-8")
+        verify = Mock(wraps=partial(verify_fixture, task))
+        strong = Mock()
+        with stub_server() as (base_url, requests):
+            model = ChatCompletionsModel(base_url, "local-test", "local-only", timeout_seconds=5)
+            run = run_task(
+                task, router=CodingTaskRouter(), models={"fast": model, "strong": strong},
+                verify=verify,
+            )
+
+        self.assertEqual([attempt.decision for attempt in run.attempts], ["retry", "accept"])
+        self.assertEqual([attempt.finish_reason for attempt in run.attempts], ["stop", "stop"])
+        self.assertEqual((run.status, run.output), ("passed", complete_patch))
+        self.assertEqual(verify.call_args_list, [call(partial_patch), call(complete_patch)])
+        strong.assert_not_called()
+
+        self.assertEqual([len(request["messages"]) for request in requests], [1, 2])
+        first_message, = requests[0]["messages"]
+        repeated_message, feedback_message = requests[1]["messages"]
+        self.assertEqual(first_message, repeated_message)
+        self.assertIn(task.prompt, first_message["content"])
+        context = json.loads(first_message["content"].split("Original source context:\n", 1)[1])
+        self.assertEqual(context["task_id"], task.task_id)
+        self.assertEqual(context["base_revision"], task.base_revision)
+        self.assertEqual(context["files"], [{"path": f.path, "text": f.text} for f in task.files])
+
+        first_check = run.attempts[0].check
+        self.assertEqual(first_check, preset_feedback().check)
+        revision = json.loads(feedback_message["content"].split("\n", 1)[1])
+        expected_feedback = {
+            "previous_candidate": partial_patch,
+            "verification_passed": first_check.passed,
+            "verification_code": first_check.code,
+            "verification_kind": first_check.kind,
+            "verification": first_check.summary,
+        }
+        self.assertEqual({key: revision[key] for key in expected_feedback}, expected_feedback)
+
+    def test_local_http_error_is_recorded_by_scheduler_without_verification(self):
+        from examples.pagination.model_adapter_demo import stub_server
+
+        verify = Mock()
+        strong = Mock()
+        with stub_server(error_status=503) as (base_url, requests):
+            model = ChatCompletionsModel(base_url, "local-test", "local-only", timeout_seconds=5)
+            run = run_task(
+                load_task(), router=CodingTaskRouter(), models={"fast": model, "strong": strong},
+                verify=verify,
+            )
+
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(run.status, "model_error")
+        self.assertIsNone(run.output)
+        self.assertEqual(len(run.attempts), 1)
+        attempt = run.attempts[0]
+        self.assertEqual((attempt.role, attempt.decision, attempt.reason), ("fast", "stop", "http_503"))
+        self.assertIsNone(attempt.check)
+        verify.assert_not_called()
+        strong.assert_not_called()
 
 
 if __name__ == "__main__":

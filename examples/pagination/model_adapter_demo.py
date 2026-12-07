@@ -27,8 +27,8 @@ def preset_feedback() -> Feedback:
 
 
 @contextmanager
-def stub_server() -> Iterator[tuple[str, list[dict]]]:
-    """Serve canned responses on loopback and record request bodies only."""
+def stub_server(*, error_status: int | None = None) -> Iterator[tuple[str, list[dict]]]:
+    """Record loopback request bodies and return canned patches or an injected HTTP error."""
     requests: list[dict] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -45,6 +45,9 @@ def stub_server() -> Iterator[tuple[str, list[dict]]]:
                 self.send_error(400)
                 return
             requests.append(payload)
+            if error_status is not None:
+                self.send_error(error_status)
+                return
             filename = "partial.patch" if len(requests) == 1 else "complete.patch"
             candidate = (FIXTURE / filename).read_text(encoding="utf-8")
             response = json.dumps({
